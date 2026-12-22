@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerBlocks } from './answerMarkdown.ts';
+import { readAnswer } from './answerReading.ts';
+import type { AnswerReading } from './answerReading.ts';
 import { firstStrongDirection } from './textDirection.ts';
 
 // The direction of the first list of the answer, as the module draws it at each length of the streaming text.
@@ -62,4 +64,49 @@ test('a list and a table under Adlam text are right to left, as the paragraph ab
   assert.deepEqual(new Set(directions), new Set(['rtl']));
   const [table] = answerBlocks('| \u{1E900}\u{1E922} | 12 |\n| --- | --- |\n| Piranesi | 9 |');
   assert.equal(table.kind === 'table' && table.dir, 'rtl');
+});
+
+// The direction each paragraph and heading of the answer names, or undefined where its first letter gives it.
+const namedDirections = (answer: string) => answerBlocks(answer)
+  .flatMap((block) => (block.kind === 'paragraph' || block.kind === 'heading' ? [block.dir] : []));
+
+test('an Arabic or Hebrew sentence that opens with a Latin name reads right to left', () => {
+  assert.deepEqual(namedDirections('Piranesi رواية قصيرة وهادئة.'), ['rtl']);
+  assert.deepEqual(namedDirections('## Piranesi הוא הספר המתאים'), ['rtl']);
+});
+
+test('the Latin names of an Arabic sentence do not turn it, however many it holds', () => {
+  assert.deepEqual(namedDirections('Piranesi للكاتبة Susanna Clarke متوفرة.'), ['rtl']);
+  assert.deepEqual(namedDirections('`npm run build` يبني الحزم.'), ['rtl']);
+});
+
+test('an English sentence that quotes an Arabic word stays left to right under Arabic text too', () => {
+  assert.deepEqual(namedDirections('هذه ترجمة الكلمة:\n\nThe word كتاب means book.'), [undefined, 'ltr']);
+});
+
+test('with as many words of each, a sentence takes the direction of the text above it', () => {
+  const answer = 'وجدت لك رواية.\n\nThe Left Hand of Darkness متوفرة.\n\nThe Left Hand of Darkness';
+  // A text in Latin letters alone keeps the direction of its first letter.
+  assert.deepEqual(namedDirections(answer), [undefined, 'rtl', undefined]);
+});
+
+test('an English sentence that quotes an Arabic word stays left to right, and so does the one after it', () => {
+  const answer = 'The word كتاب means book.\n\nThe word قلم means pen.';
+  assert.deepEqual(namedDirections(answer), ['ltr', 'ltr']);
+});
+
+test('a list under an Arabic heading that opens with a Latin name is right to left', () => {
+  const directions = answerBlocks('## Piranesi هي الأنسب لك\n1. Gilead\n2. Piranesi')
+    .flatMap((block) => (block.kind === 'list' ? [block.dir] : []));
+  assert.deepEqual(directions, ['rtl']);
+});
+
+test('a streaming answer names the same directions as the whole answer', () => {
+  const answer = 'مرحبا.\n\nPiranesi رواية.\n\nGilead by Marilynne Robinson متوفرة.\n\n'
+    + '1. Piranesi جيدة.\n\nPiranesi هنا.';
+  let reading: AnswerReading | undefined;
+  for (let end = 1; end <= answer.length; end += 1) {
+    reading = readAnswer(answer.slice(0, end), true, reading);
+    assert.deepEqual(reading.blocks, answerBlocks(answer.slice(0, end), true));
+  }
 });

@@ -1,15 +1,18 @@
 // The direction of the answer's blocks. A text reads the direction HTML's `dir="auto"` reads: that of its first
-// letter that has a direction of its own. A table and a quotation name it on their element, since `auto` skips
-// every element that holds a `dir` of its own, such as a list item or a cell, and would read nothing from a block
-// made only of those. A list takes the direction of the text above it, so its numbers or bullets stay in one
-// column whatever its items' words are, and keep their side while it streams.
+// letter that has a direction of its own. A text that starts in Latin and holds right to left letters too, such as
+// an Arabic sentence that opens with a product's name, is the exception (mixedDirection). A table and a quotation
+// name it on their element, since `auto` skips every element that holds a `dir` of its own, such as a list item or a
+// cell, and would read nothing from a block made only of those. A list takes the direction of the text above it, so
+// its numbers or bullets stay in one column whatever its items' words are, and keep their side while it streams.
 
 import type { InlineRun } from './answerInline.ts';
 import type { AnswerBlock } from './answerMarkdown.ts';
 
-type Direction = 'rtl' | 'ltr';
+export type Direction = 'rtl' | 'ltr';
 
 const LETTER = /\p{L}/u;
+const WORDS = /\p{L}[\p{L}\p{M}\p{N}'’-]*/gu;
+const CAPITAL = /^\p{Lu}/u;
 // The scripts written from right to left, the blocks Unicode gives a right to left direction by default: Hebrew,
 // Arabic, Syriac, Thaana, N'Ko and their presentation forms, and above U+FFFF the historic and living scripts of
 // U+10800 to U+10FFF, such as Hanifi Rohingya and Yezidi, and of U+1E800 to U+1EFFF, such as Adlam and Mende
@@ -28,6 +31,43 @@ export function firstStrongDirection(text: string): Direction | undefined {
 /** The text of inline runs, as the reader sees it. */
 export function runsText(runs: InlineRun[]): string {
   return runs.map((run) => (run.kind === 'text' || run.kind === 'code' ? run.text : runsText(run.runs))).join('');
+}
+
+// The words of the text that tell its language: its code and its links labelled with their address are in Latin letters
+// in every language.
+function proseText(runs: InlineRun[]): string {
+  return runs.map((run) => {
+    if (run.kind === 'text') {
+      return run.text;
+    }
+    return run.kind === 'code' || (run.kind === 'link' && run.address) ? ' ' : proseText(run.runs);
+  }).join('');
+}
+
+/**
+ * The direction of a text whose first letter reads left to right and that holds right to left words too, or undefined
+ * for any other text, which reads the direction of its first letter. An Arabic or Hebrew sentence holds Latin names,
+ * which start with a capital, where an English sentence that quotes an Arabic word is made of words in small letters.
+ * So the right to left words are counted against the Latin words that start with no capital. With as many of each, the
+ * text takes the direction of the text above it (`above`), and that of its first letter with none.
+ */
+export function mixedDirection(runs: InlineRun[], above?: Direction): Direction | undefined {
+  const prose = proseText(runs);
+  if (!RIGHT_TO_LEFT.test(prose) || firstStrongDirection(runsText(runs)) !== 'ltr') {
+    return undefined;
+  }
+  let balance = 0;
+  for (const [word] of prose.matchAll(WORDS)) {
+    if (RIGHT_TO_LEFT.test(word)) {
+      balance += 1;
+    } else if (!CAPITAL.test(word)) {
+      balance -= 1;
+    }
+  }
+  if (balance === 0) {
+    return above ?? 'ltr';
+  }
+  return balance > 0 ? 'rtl' : 'ltr';
 }
 
 function blockText(block: AnswerBlock): string {
@@ -53,8 +93,45 @@ export function withDirection<Block extends Extract<AnswerBlock, { kind: 'table'
   return dir ? { ...block, dir } : block;
 }
 
-function blockDirection(block: AnswerBlock): Direction | undefined {
-  return block.kind === 'list' ? block.dir : firstStrongDirection(blockText(block));
+type TextBlock = Extract<AnswerBlock, { kind: 'paragraph' | 'heading' }>;
+
+const isText = (block: AnswerBlock): block is TextBlock => block.kind === 'paragraph' || block.kind === 'heading';
+
+// The direction of the paragraph or heading at `at` when it mixes both. What stands above is read only for such a text.
+function mixedBlockDirection(blocks: AnswerBlock[], at: number, block: TextBlock): Direction | undefined {
+  return mixedDirection(block.runs) && mixedDirection(block.runs, directionAbove(blocks, at));
+}
+
+function blockDirection(blocks: AnswerBlock[], at: number): Direction | undefined {
+  const block = blocks[at];
+  if (block.kind === 'list') {
+    return block.dir;
+  }
+  return (isText(block) ? block.dir ?? mixedBlockDirection(blocks, at, block) : undefined)
+    ?? firstStrongDirection(blockText(block));
+}
+
+// The direction of the nearest block above `end` with a letter.
+function directionAbove(blocks: AnswerBlock[], end: number): Direction | undefined {
+  for (let at = end - 1; at >= 0; at -= 1) {
+    const dir = blockDirection(blocks, at);
+    if (dir) {
+      return dir;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Names the direction of the block at `at` when it is a paragraph or a heading that mixes both directions, once every
+ * line it holds is read. The styles give any other one the direction of its first letter.
+ */
+export function nameMixedDirection(blocks: AnswerBlock[], at: number): void {
+  const block = blocks[at];
+  const dir = block && isText(block) ? mixedBlockDirection(blocks, at, block) : undefined;
+  if (dir) {
+    (block as TextBlock).dir = dir;
+  }
 }
 
 /**
@@ -68,11 +145,6 @@ function blockDirection(block: AnswerBlock): Direction | undefined {
 export function listDirection(
   blocks: AnswerBlock[], firstItem: InlineRun[], around?: Direction,
 ): Direction | undefined {
-  for (let at = blocks.length - 1; at >= 0; at -= 1) {
-    const dir = blockDirection(blocks[at]);
-    if (dir) {
-      return dir;
-    }
-  }
-  return around ?? firstStrongDirection(runsText(firstItem));
+  return directionAbove(blocks, blocks.length) ?? around ?? mixedDirection(firstItem)
+    ?? firstStrongDirection(runsText(firstItem));
 }
