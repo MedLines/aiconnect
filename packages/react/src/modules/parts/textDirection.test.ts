@@ -76,12 +76,18 @@ test('an Arabic or Hebrew sentence that opens with a Latin name reads right to l
 });
 
 test('the Latin names of an Arabic sentence do not turn it, however many it holds', () => {
-  assert.deepEqual(namedDirections('Piranesi للكاتبة Susanna Clarke متوفرة.'), ['rtl']);
+  assert.deepEqual(namedDirections('Piranesi رواية قصيرة للكاتبة Susanna Clarke'), ['rtl']);
+  assert.deepEqual(namedDirections('وجدت رواية.\n\nPiranesi للكاتبة Susanna Clarke متوفرة.'), [undefined, 'rtl']);
   assert.deepEqual(namedDirections('`npm run build` يبني الحزم.'), ['rtl']);
 });
 
 test('an English sentence that quotes an Arabic word stays left to right under Arabic text too', () => {
   assert.deepEqual(namedDirections('هذه ترجمة الكلمة:\n\nThe word كتاب means book.'), [undefined, 'ltr']);
+});
+
+test('an English title that quotes an Arabic word stays left to right, though its words start with a capital', () => {
+  assert.deepEqual(namedDirections('## What Does كتاب Mean?'), ['ltr']);
+  assert.deepEqual(namedDirections('Here are two words.\n\n## What Is كتاب?'), [undefined, 'ltr']);
 });
 
 test('with as many words of each, a sentence takes the direction of the text above it', () => {

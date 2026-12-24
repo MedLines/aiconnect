@@ -48,26 +48,35 @@ function proseText(runs: InlineRun[]): string {
  * The direction of a text whose first letter reads left to right and that holds right to left words too, or undefined
  * for any other text, which reads the direction of its first letter. An Arabic or Hebrew sentence holds Latin names,
  * which start with a capital, where an English sentence that quotes an Arabic word is made of words in small letters.
- * So the right to left words are counted against the Latin words that start with no capital. With as many of each, the
- * text takes the direction of the text above it (`above`), and that of its first letter with none.
+ * So the right to left words are counted against the Latin words that start with no capital. An English title gives
+ * every word a capital, so its words look like names: with as many capitalised words as right to left ones, or more,
+ * the text takes the direction of the text above it (`above`), and so it does with as many small words. With no text
+ * above, it reads right to left when the capitalised words are as many, and left to right in the other two cases.
  */
 export function mixedDirection(runs: InlineRun[], above?: Direction): Direction | undefined {
   const prose = proseText(runs);
   if (!RIGHT_TO_LEFT.test(prose) || firstStrongDirection(runsText(runs)) !== 'ltr') {
     return undefined;
   }
-  let balance = 0;
+  let rightToLeft = 0;
+  let small = 0;
+  let capitalised = 0;
   for (const [word] of prose.matchAll(WORDS)) {
     if (RIGHT_TO_LEFT.test(word)) {
-      balance += 1;
-    } else if (!CAPITAL.test(word)) {
-      balance -= 1;
+      rightToLeft += 1;
+    } else if (CAPITAL.test(word)) {
+      capitalised += 1;
+    } else {
+      small += 1;
     }
   }
-  if (balance === 0) {
+  if (small > rightToLeft) {
+    return 'ltr';
+  }
+  if (rightToLeft === small || rightToLeft < capitalised) {
     return above ?? 'ltr';
   }
-  return balance > 0 ? 'rtl' : 'ltr';
+  return rightToLeft === capitalised ? above ?? 'rtl' : 'rtl';
 }
 
 function blockText(block: AnswerBlock): string {
