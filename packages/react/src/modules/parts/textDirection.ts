@@ -34,41 +34,45 @@ export function runsText(runs: InlineRun[]): string {
 }
 
 // The words of the text that tell its language: its code and its links labelled with their address are in Latin letters
-// in every language.
+// in every language. It has the line breaks of `runsText`.
 function proseText(runs: InlineRun[]): string {
   return runs.map((run) => {
     if (run.kind === 'text') {
       return run.text;
     }
-    return run.kind === 'code' || (run.kind === 'link' && run.address) ? ' ' : proseText(run.runs);
+    const skipped = run.kind === 'code' || (run.kind === 'link' && run.address);
+    return skipped ? runsText([run]).replace(/[^\n]+/g, ' ') : proseText(run.runs);
   }).join('');
 }
 
 /**
- * The direction of a text whose first letter reads left to right and that holds right to left words too, or undefined
- * for any other text, which reads the direction of its first letter. An Arabic or Hebrew sentence holds Latin names,
+ * The direction of a line whose first letter reads left to right and that holds right to left words too, or undefined
+ * for any other line, which reads the direction of its first letter. An Arabic or Hebrew sentence holds Latin names,
  * which start with a capital, where an English sentence that quotes an Arabic word is made of words in small letters.
  * So the right to left words are counted against the Latin words that start with no capital. An English title gives
  * every word a capital, so its words look like names: with as many capitalised words as right to left ones, or more,
- * the text takes the direction of the text above it (`above`), and so it does with as many small words. With no text
+ * the line takes the direction of the text above it (`above`), and so it does with as many small words. With no text
  * above, it reads right to left when the capitalised words are as many, and left to right in the other two cases.
+ * A number in Arabic digits is no word, so it turns nothing.
  */
-export function mixedDirection(runs: InlineRun[], above?: Direction): Direction | undefined {
-  const prose = proseText(runs);
-  if (!RIGHT_TO_LEFT.test(prose) || firstStrongDirection(runsText(runs)) !== 'ltr') {
+function mixedLineDirection(line: string, prose: string, above?: Direction): Direction | undefined {
+  if (firstStrongDirection(line) !== 'ltr') {
     return undefined;
   }
   let rightToLeft = 0;
   let small = 0;
   let capitalised = 0;
   for (const [word] of prose.matchAll(WORDS)) {
-    if (RIGHT_TO_LEFT.test(word)) {
+    if (firstStrongDirection(word) === 'rtl') {
       rightToLeft += 1;
     } else if (CAPITAL.test(word)) {
       capitalised += 1;
     } else {
       small += 1;
     }
+  }
+  if (rightToLeft === 0) {
+    return undefined;
   }
   if (small > rightToLeft) {
     return 'ltr';
@@ -77,6 +81,27 @@ export function mixedDirection(runs: InlineRun[], above?: Direction): Direction 
     return above ?? 'ltr';
   }
   return rightToLeft === capitalised ? above ?? 'rtl' : 'rtl';
+}
+
+/**
+ * The direction of a text with a line that mixes both directions (mixedLineDirection), or undefined for any other
+ * text. The styles give each line of a paragraph the direction of its own first letter, and one direction on the
+ * paragraph would turn them all, so a text whose lines do not all read the same way names none.
+ */
+export function mixedDirection(runs: InlineRun[], above?: Direction): Direction | undefined {
+  const prose = proseText(runs).split('\n');
+  let mixed = false;
+  let shared: Direction | undefined;
+  for (const [index, line] of runsText(runs).split('\n').entries()) {
+    const named = mixedLineDirection(line, prose[index], shared ?? above);
+    const dir = named ?? firstStrongDirection(line);
+    if (dir && shared && dir !== shared) {
+      return undefined;
+    }
+    mixed ||= named !== undefined;
+    shared ??= dir;
+  }
+  return mixed ? shared : undefined;
 }
 
 function blockText(block: AnswerBlock): string {
@@ -106,9 +131,11 @@ type TextBlock = Extract<AnswerBlock, { kind: 'paragraph' | 'heading' }>;
 
 const isText = (block: AnswerBlock): block is TextBlock => block.kind === 'paragraph' || block.kind === 'heading';
 
-// The direction of the paragraph or heading at `at` when it mixes both. What stands above is read only for such a text.
+// The direction of the paragraph or heading at `at` when it mixes both. What stands above is read only for a text that
+// holds right to left characters.
 function mixedBlockDirection(blocks: AnswerBlock[], at: number, block: TextBlock): Direction | undefined {
-  return mixedDirection(block.runs) && mixedDirection(block.runs, directionAbove(blocks, at));
+  return RIGHT_TO_LEFT.test(proseText(block.runs))
+    ? mixedDirection(block.runs, directionAbove(blocks, at)) : undefined;
 }
 
 function blockDirection(blocks: AnswerBlock[], at: number): Direction | undefined {

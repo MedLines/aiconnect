@@ -101,6 +101,22 @@ test('an English sentence that quotes an Arabic word stays left to right, and so
   assert.deepEqual(namedDirections(answer), ['ltr', 'ltr']);
 });
 
+test('a number in Arabic digits does not turn an English heading or the list under it', () => {
+  const [, heading, list] = answerBlocks('مرحبا.\n\n## Chapter ١٢\n\n1. Introduction\n2. Notes');
+  assert.equal(heading.kind === 'heading' && heading.dir, undefined);
+  assert.equal(list.kind === 'list' && list.dir, 'ltr');
+});
+
+test('a paragraph whose lines read in different directions names none, so each line keeps its own', () => {
+  const answer = 'Read this first.\nمرحبا بك.\n\nHello!\nمرحبا بك في المكتبة.\n\nPiranesi رواية قصيرة.\nRead it first.';
+  assert.deepEqual(namedDirections(answer), [undefined, undefined, undefined]);
+});
+
+test('a paragraph whose lines all read right to left names it, when one opens with a Latin name', () => {
+  assert.deepEqual(namedDirections('Piranesi رواية قصيرة.\nGilead رواية هادئة.'), ['rtl']);
+  assert.deepEqual(namedDirections('وجدت لك روايتين.\nPiranesi رواية قصيرة.'), ['rtl']);
+});
+
 test('a list under an Arabic heading that opens with a Latin name is right to left', () => {
   const directions = answerBlocks('## Piranesi هي الأنسب لك\n1. Gilead\n2. Piranesi')
     .flatMap((block) => (block.kind === 'list' ? [block.dir] : []));
@@ -109,7 +125,7 @@ test('a list under an Arabic heading that opens with a Latin name is right to le
 
 test('a streaming answer names the same directions as the whole answer', () => {
   const answer = 'مرحبا.\n\nPiranesi رواية.\n\nGilead by Marilynne Robinson متوفرة.\n\n'
-    + '1. Piranesi جيدة.\n\nPiranesi هنا.';
+    + '1. Piranesi جيدة.\n\nPiranesi هنا.\n\nPiranesi رواية.\nRead it first.\n\nHello!\nمرحبا بك.';
   let reading: AnswerReading | undefined;
   for (let end = 1; end <= answer.length; end += 1) {
     reading = readAnswer(answer.slice(0, end), true, reading);
