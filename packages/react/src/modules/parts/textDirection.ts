@@ -53,9 +53,9 @@ function proseText(runs: InlineRun[]): string {
  * every word a capital, so its words look like names: with as many capitalised words as right to left ones, or more,
  * the line takes the direction of the text above it (`above`), and so it does with as many small words. With no text
  * above, it reads right to left when the capitalised words are as many, and left to right in the other two cases.
- * A number in Arabic digits is no word, so it turns nothing.
+ * A number in Arabic digits is no word, so it turns nothing. `above` is asked only when the words do not decide.
  */
-function mixedLineDirection(line: string, prose: string, above?: Direction): Direction | undefined {
+function mixedLineDirection(line: string, prose: string, above: () => Direction | undefined): Direction | undefined {
   if (firstStrongDirection(line) !== 'ltr') {
     return undefined;
   }
@@ -78,9 +78,9 @@ function mixedLineDirection(line: string, prose: string, above?: Direction): Dir
     return 'ltr';
   }
   if (rightToLeft === small || rightToLeft < capitalised) {
-    return above ?? 'ltr';
+    return above() ?? 'ltr';
   }
-  return rightToLeft === capitalised ? above ?? 'rtl' : 'rtl';
+  return rightToLeft === capitalised ? above() ?? 'rtl' : 'rtl';
 }
 
 /**
@@ -89,11 +89,15 @@ function mixedLineDirection(line: string, prose: string, above?: Direction): Dir
  * paragraph would turn them all, so a text whose lines do not all read the same way names none.
  */
 export function mixedDirection(runs: InlineRun[], above?: Direction): Direction | undefined {
+  return mixedRunsDirection(runs, () => above);
+}
+
+function mixedRunsDirection(runs: InlineRun[], above: () => Direction | undefined): Direction | undefined {
   const prose = proseText(runs).split('\n');
   let mixed = false;
   let shared: Direction | undefined;
   for (const [index, line] of runsText(runs).split('\n').entries()) {
-    const named = mixedLineDirection(line, prose[index], shared ?? above);
+    const named = mixedLineDirection(line, prose[index], () => shared ?? above());
     const dir = named ?? firstStrongDirection(line);
     if (dir && shared && dir !== shared) {
       return undefined;
@@ -131,26 +135,18 @@ type TextBlock = Extract<AnswerBlock, { kind: 'paragraph' | 'heading' }>;
 
 const isText = (block: AnswerBlock): block is TextBlock => block.kind === 'paragraph' || block.kind === 'heading';
 
-// The direction of the paragraph or heading at `at` when it mixes both. What stands above is read only for a text that
-// holds right to left characters.
-function mixedBlockDirection(blocks: AnswerBlock[], at: number, block: TextBlock): Direction | undefined {
-  return RIGHT_TO_LEFT.test(proseText(block.runs))
-    ? mixedDirection(block.runs, directionAbove(blocks, at)) : undefined;
-}
-
-function blockDirection(blocks: AnswerBlock[], at: number): Direction | undefined {
-  const block = blocks[at];
+// The direction of a block whose own is named already, where it mixes both (nameMixedDirection).
+function blockDirection(block: AnswerBlock): Direction | undefined {
   if (block.kind === 'list') {
     return block.dir;
   }
-  return (isText(block) ? block.dir ?? mixedBlockDirection(blocks, at, block) : undefined)
-    ?? firstStrongDirection(blockText(block));
+  return (isText(block) ? block.dir : undefined) ?? firstStrongDirection(blockText(block));
 }
 
 // The direction of the nearest block above `end` with a letter.
 function directionAbove(blocks: AnswerBlock[], end: number): Direction | undefined {
   for (let at = end - 1; at >= 0; at -= 1) {
-    const dir = blockDirection(blocks, at);
+    const dir = blockDirection(blocks[at]);
     if (dir) {
       return dir;
     }
@@ -158,15 +154,22 @@ function directionAbove(blocks: AnswerBlock[], end: number): Direction | undefin
   return undefined;
 }
 
+// The direction of the block at `at` when it is a paragraph or a heading that mixes both. The blocks above it are
+// named already, so they are never worked out again, and they are read only when its own words do not decide.
+function mixedBlockDirection(blocks: AnswerBlock[], at: number): Direction | undefined {
+  const block = blocks[at];
+  return block && isText(block) && RIGHT_TO_LEFT.test(proseText(block.runs))
+    ? mixedRunsDirection(block.runs, () => directionAbove(blocks, at)) : undefined;
+}
+
 /**
  * Names the direction of the block at `at` when it is a paragraph or a heading that mixes both directions, once every
  * line it holds is read. The styles give any other one the direction of its first letter.
  */
 export function nameMixedDirection(blocks: AnswerBlock[], at: number): void {
-  const block = blocks[at];
-  const dir = block && isText(block) ? mixedBlockDirection(blocks, at, block) : undefined;
+  const dir = mixedBlockDirection(blocks, at);
   if (dir) {
-    (block as TextBlock).dir = dir;
+    (blocks[at] as TextBlock).dir = dir;
   }
 }
 
@@ -181,6 +184,7 @@ export function nameMixedDirection(blocks: AnswerBlock[], at: number): void {
 export function listDirection(
   blocks: AnswerBlock[], firstItem: InlineRun[], around?: Direction,
 ): Direction | undefined {
-  return directionAbove(blocks, blocks.length) ?? around ?? mixedDirection(firstItem)
-    ?? firstStrongDirection(runsText(firstItem));
+  // The block right above is named only once this list has opened.
+  return mixedBlockDirection(blocks, blocks.length - 1) ?? directionAbove(blocks, blocks.length) ?? around
+    ?? mixedDirection(firstItem) ?? firstStrongDirection(runsText(firstItem));
 }
