@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type { ChatResponse } from '../types.ts';
+import type { WalletRequestError } from '../walletProvider.ts';
 import type { HttpFetch } from './openAiCompatibleSession.ts';
 import { openRouterAccount } from './openRouterAccount.ts';
 import { tensorPassAccount } from './tensorPassAccount.ts';
@@ -220,6 +223,68 @@ test('a renewal that lands after a sign in in another tab keeps the newer creden
   await session.chat({ messages: [{ role: 'user', content: 'Hello' }] });
   assert.equal(calls[1].headers.get('authorization'), 'Bearer tpp-9');
   assert.deepEqual(store.read(), newer);
+});
+
+// The renewal's time limit, which the test ends when it chooses, with the milliseconds each renewal asked for.
+function playedLimit(context: TestContext): { asked: number[]; end: () => void } {
+  const asked: number[] = [];
+  const limits: AbortController[] = [];
+  context.mock.method(AbortSignal, 'timeout', (delay: number) => {
+    asked.push(delay);
+    const limit = new AbortController();
+    limits.push(limit);
+    return limit.signal;
+  });
+  return { asked, end: () => limits[0]?.abort(new DOMException('The limit passed.', 'TimeoutError')) };
+}
+
+const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+// How a question ended, or that it still waits half a second later.
+function outcomeOf(asked: Promise<ChatResponse>): Promise<unknown> {
+  return Promise.race([
+    asked.then((response) => response.message.content, ({ status, code }: WalletRequestError) => ({ status, code })),
+    new Promise((resolve) => setTimeout(resolve, 500, 'still waiting')),
+  ]);
+}
+
+test('a renewal the gateway never answers ends at its limit, and another tab then renews', async (context) => {
+  const limit = playedLimit(context);
+  const store = new WebAccountStore(null);
+  store.save({ account: 'tensorpass', accessToken: 'tpp-1', refreshToken: 'tpr-1', expiresAt: Date.now() + 10_000 });
+  const silent: HttpFetch = () => new Promise(() => undefined);
+  const { fetch, calls } = played((call) => (call.url.endsWith('/oauth/token')
+    ? Response.json({ access_token: 'tpp-2', refresh_token: 'tpr-2', expires_in: 900 })
+    : chatStream()));
+  // Two tabs of the site: they share the stored credential and the browser's lock.
+  const [first, second] = [silent, fetch].map((send) => outcomeOf(tensorPassAccount({ ...PLAN, fetch: send })
+    .session(store, () => assert.fail('signed out')).chat({ messages: [{ role: 'user', content: 'Hello' }] })));
+  await soon();
+  assert.equal(calls.length, 0, 'the second tab waits for the lock');
+  limit.end();
+  assert.deepEqual(await first, { status: 504, code: 'provider_down' });
+  assert.equal(await second, 'Hi');
+  assert.equal(form(calls[0]).refresh_token, 'tpr-1');
+  assert.deepEqual(limit.asked, [30_000, 30_000]);
+});
+
+test('a renewal whose answer stops in its middle keeps the credential at its limit', async (context) => {
+  const limit = playedLimit(context);
+  const store = new WebAccountStore(null);
+  store.save({ account: 'tensorpass', accessToken: 'tpp-1', refreshToken: 'tpr-1', expiresAt: Date.now() + 10_000 });
+  // As a fetch does, the body fails once the request's signal aborts.
+  const fetch: HttpFetch = async (_url, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"access_token":"tpp-2",'));
+      signal?.addEventListener('abort', () => controller.error(signal.reason));
+    },
+  }));
+  const session = tensorPassAccount({ ...PLAN, fetch }).session(store, () => assert.fail('signed out'));
+  const asked = outcomeOf(session.chat({ messages: [{ role: 'user', content: 'Hello' }] }));
+  await soon();
+  limit.end();
+  assert.deepEqual(await asked, { status: 504, code: 'provider_down' });
+  assert.equal(store.read()?.account === 'tensorpass' && store.read()?.refreshToken, 'tpr-1');
 });
 
 // A renewal the gateway has taken and not answered yet, which the test answers when it chooses.
